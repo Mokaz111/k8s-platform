@@ -17,14 +17,23 @@ export interface BaseQueryError {
   message: string;
 }
 
-// 后端统一响应 envelope：{ code, message, data, trace_id }
-// code === 0 表示成功；axiosBaseQuery 会自动解包 data 字段返回给 RTK Query
-// 这样各 service 声明的返回类型即为业务 payload（如 { total, items } 或单对象）
+// 统一响应 envelope。本仓库后端成功码是 0，字段名 message；
+// 现网校验连接返回的是 code=1、msg=OK，data 里已有版本和节点数。
+// 两种都算成功，避免把已经连通的请求画成失败。
 interface ApiEnvelope<T = unknown> {
   code: number;
-  message: string;
+  message?: string;
+  msg?: string;
   data: T;
   trace_id?: string;
+}
+
+export function isApiSuccess(code: number): boolean {
+  return code === 0 || code === 1;
+}
+
+export function apiMessage(body: { message?: string; msg?: string } | null | undefined): string {
+  return body?.message || body?.msg || '';
 }
 
 export const axiosBaseQuery =
@@ -44,14 +53,14 @@ export const axiosBaseQuery =
       // 解包统一响应 envelope：成功时返回 data 字段，失败时转为 error
       if (body && typeof body === 'object' && 'code' in (body as Record<string, unknown>)) {
         const env = body as ApiEnvelope;
-        if (env.code === 0) {
+        if (isApiSuccess(env.code)) {
           return { data: env.data };
         }
         return {
           error: {
             status: result.status,
             data: env,
-            message: env.message || 'Request failed',
+            message: apiMessage(env) || 'Request failed',
           },
         };
       }
@@ -64,8 +73,7 @@ export const axiosBaseQuery =
           status: err.response?.status,
           data: err.response?.data,
           message:
-            err.response?.data?.message ||
-            err.response?.data?.msg ||
+            apiMessage(err.response?.data) ||
             err.response?.data?.error ||
             err.message ||
             'Request failed',
