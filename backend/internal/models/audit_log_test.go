@@ -84,6 +84,52 @@ func TestJSONB_ValueScan(t *testing.T) {
 			t.Fatal("Scan(string) should fail")
 		}
 	})
+
+	t.Run("空 JSONB MarshalJSON 为 null", func(t *testing.T) {
+		var j JSONB
+		out, err := json.Marshal(j)
+		if err != nil {
+			t.Fatalf("Marshal err=%v", err)
+		}
+		if string(out) != "null" {
+			t.Fatalf("empty MarshalJSON=%s, want null", out)
+		}
+	})
+
+	// 导入集群时 audit 把超长 kubeconfig 按字节截断，得到未闭合的 JSON。
+	// encoding/json compact 会报 unexpected end of JSON input，整行 audit_log 写不进去。
+	t.Run("截断的非法 JSON 仍可序列化", func(t *testing.T) {
+		raw := []byte(`{"kubeconfig_text":"apiVersion: v1\r\nclusters:\r\n- cluster:\r\n`)
+		j := JSONB(raw)
+		out, err := json.Marshal(j)
+		if err != nil {
+			t.Fatalf("Marshal err=%v", err)
+		}
+		if !json.Valid(out) {
+			t.Fatalf("marshaled JSON invalid: %s", out)
+		}
+		log := AuditLog{
+			Module:      "clusters",
+			Action:      "post",
+			Status:      "success",
+			RequestBody: j,
+		}
+		buf, err := json.Marshal(log)
+		if err != nil {
+			t.Fatalf("marshal audit log: %v", err)
+		}
+		if !json.Valid(buf) {
+			t.Fatalf("audit log json invalid: %s", buf)
+		}
+		v, err := j.Value()
+		if err != nil {
+			t.Fatalf("Value err=%v", err)
+		}
+		b, ok := v.([]byte)
+		if !ok || !json.Valid(b) {
+			t.Fatalf("driver value=%v, want valid json bytes", v)
+		}
+	})
 }
 
 // ---------- AuditLog JSON marshal/unmarshal（字段 tag / 序列化约定） ----------

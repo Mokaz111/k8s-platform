@@ -19,7 +19,11 @@ func (j JSONB) Value() (driver.Value, error) {
 	if len(j) == 0 || string(j) == "null" {
 		return nil, nil
 	}
-	return []byte(j), nil
+	safe, err := j.safeJSON()
+	if err != nil {
+		return nil, err
+	}
+	return safe, nil
 }
 func (j *JSONB) Scan(value interface{}) error {
 	bytes, ok := value.([]byte)
@@ -31,7 +35,23 @@ func (j *JSONB) Scan(value interface{}) error {
 	*j = JSONB(result)
 	return err
 }
-func (j JSONB) MarshalJSON() ([]byte, error) { return []byte(j), nil }
+func (j JSONB) MarshalJSON() ([]byte, error) {
+	if len(j) == 0 {
+		return []byte("null"), nil
+	}
+	return j.safeJSON()
+}
+
+// safeJSON 保证返回合法 JSON。
+// encoding/json 在调用 MarshalJSON 后会 compact 校验；非法内容（例如审计请求体被按字节截断）
+// 会报 "json: error calling MarshalJSON for type models.JSONB: unexpected end of JSON input"，
+// 导致整行 audit_log 写不进去。无法解析时退化为 JSON 字符串，避免写入失败。
+func (j JSONB) safeJSON() ([]byte, error) {
+	if json.Valid(j) {
+		return append([]byte(nil), j...), nil
+	}
+	return json.Marshal(string(j))
+}
 func (j *JSONB) UnmarshalJSON(data []byte) error {
 	*j = append((*j)[0:0], data...)
 	return nil
