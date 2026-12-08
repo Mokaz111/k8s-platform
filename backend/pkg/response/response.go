@@ -9,16 +9,16 @@ import (
 
 // 统一响应结构
 type Body struct {
-	Code    int         `json:"code"`              // 0 成功，其他参考 errcode
-	Message string      `json:"message"`           // 可读文案
-	Data    interface{} `json:"data,omitempty"`    // 成功负载
-	Details interface{} `json:"details,omitempty"` // 错误时的详情
-	TraceID string      `json:"trace_id,omitempty"`// 请求追踪 ID
+	Code    int         `json:"code"`               // errcode.OK 成功，其他参考 errcode
+	Message string      `json:"message"`            // 可读文案
+	Data    interface{} `json:"data,omitempty"`     // 成功负载
+	Details interface{} `json:"details,omitempty"`  // 错误时的详情
+	TraceID string      `json:"trace_id,omitempty"` // 请求追踪 ID
 }
 
 // OK 成功返回
 func OK(c *gin.Context, data ...interface{}) {
-	b := Body{Code: 0, Message: "OK"}
+	b := Body{Code: int(errcode.OK), Message: errcode.OK.Msg()}
 	if len(data) > 0 {
 		b.Data = data[0]
 	}

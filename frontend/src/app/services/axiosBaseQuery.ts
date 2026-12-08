@@ -17,9 +17,8 @@ export interface BaseQueryError {
   message: string;
 }
 
-// 统一响应 envelope。本仓库后端成功码是 0，字段名 message；
-// 现网校验连接返回的是 code=1、msg=OK，data 里已有版本和节点数。
-// 两种都算成功，避免把已经连通的请求画成失败。
+// 统一响应 envelope。成功业务码只有 errcode.OK = 1。
+// 文案字段后端写 message，现网响应写 msg，读取时二选一。
 interface ApiEnvelope<T = unknown> {
   code: number;
   message?: string;
@@ -28,8 +27,11 @@ interface ApiEnvelope<T = unknown> {
   trace_id?: string;
 }
 
+/** 与后端 errcode.OK 相同，成功只有这一个业务码。 */
+export const API_SUCCESS_CODE = 1;
+
 export function isApiSuccess(code: number): boolean {
-  return code === 0 || code === 1;
+  return code === API_SUCCESS_CODE;
 }
 
 export function apiMessage(body: { message?: string; msg?: string } | null | undefined): string {
