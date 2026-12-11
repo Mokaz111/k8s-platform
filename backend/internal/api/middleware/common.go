@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -186,11 +187,51 @@ func maskAndTruncateBody(contentType string, body []byte, maxBytes int) json.Raw
 	if err != nil {
 		return json.RawMessage(`"(marshal error)"`)
 	}
-	if len(out) > maxBytes {
-		out = out[:maxBytes]
-		out = append(out, []byte(`...(truncated)`)...)
+	if maxBytes > 0 && len(out) > maxBytes {
+		return truncateJSONDocument(out, maxBytes)
 	}
 	return json.RawMessage(out)
+}
+
+// truncateJSONDocument 把超长 JSON 收成仍合法的文档。
+// 按字节切开再拼 "...(truncated)" 会落在字符串中间，生成非法 JSON；
+// 写入 audit_log.request_body（jsonb / models.JSONB）时 MarshalJSON 会失败。
+func truncateJSONDocument(out []byte, maxBytes int) json.RawMessage {
+	const marker = `{"_truncated":true}`
+	preview := out
+	if len(preview) > maxBytes {
+		preview = preview[:maxBytes]
+	}
+	preview = trimToValidUTF8(preview)
+	for {
+		wrapped, err := json.Marshal(map[string]any{
+			"_truncated":      true,
+			"_original_bytes": len(out),
+			"_preview":        string(preview),
+		})
+		if err != nil {
+			return json.RawMessage(marker)
+		}
+		if len(wrapped) <= maxBytes || len(preview) == 0 {
+			if len(wrapped) <= maxBytes {
+				return json.RawMessage(wrapped)
+			}
+			return json.RawMessage(marker)
+		}
+		overflow := len(wrapped) - maxBytes
+		if overflow >= len(preview) {
+			preview = nil
+			continue
+		}
+		preview = trimToValidUTF8(preview[:len(preview)-overflow])
+	}
+}
+
+func trimToValidUTF8(b []byte) []byte {
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return b
 }
 
 var sensitiveKeys = map[string]struct{}{
@@ -199,17 +240,26 @@ var sensitiveKeys = map[string]struct{}{
 	"client_cert": {}, "client_key": {}, "access_key": {}, "private_key": {},
 }
 
+func isSensitiveKey(k string) bool {
+	lk := strings.ToLower(k)
+	if _, hit := sensitiveKeys[lk]; hit {
+		return true
+	}
+	// 精确匹配会漏掉 kubeconfig_text / kubeconfig_base64。
+	// 导入集群时整份 kubeconfig 进入审计日志，超长后按字节截断成非法 JSON。
+	return strings.Contains(lk, "kubeconfig")
+}
+
 func maskSensitive(v interface{}) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		for k, val := range t {
-			lk := strings.ToLower(k)
-			if _, hit := sensitiveKeys[lk]; hit {
+			if isSensitiveKey(k) {
 				t[k] = "***"
 				continue
 			}
-			// certificate key BEGIN...END 块（YAML 转 JSON 场景）
-			if s, ok := val.(string); ok && strings.Contains(s, "-----BEGIN") {
+			// kubeconfig 里的证书/私钥通常是 base64，不会出现 PEM 头
+			if s, ok := val.(string); ok && looksLikeCredentialMaterial(s) {
 				t[k] = "***"
 				continue
 			}
@@ -220,6 +270,15 @@ func maskSensitive(v interface{}) {
 			maskSensitive(t[i])
 		}
 	}
+}
+
+func looksLikeCredentialMaterial(s string) bool {
+	if strings.Contains(s, "-----BEGIN") {
+		return true
+	}
+	return strings.Contains(s, "client-key-data:") ||
+		strings.Contains(s, "client-certificate-data:") ||
+		strings.Contains(s, "certificate-authority-data:")
 }
 
 func redactQuery(raw string) string {
